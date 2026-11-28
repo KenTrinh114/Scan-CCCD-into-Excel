@@ -58,6 +58,7 @@ echo ============================================================
     --add-data "assets\app_icon.ico;assets" ^
     --add-data "assets\app_icon.png;assets" ^
     --add-data "assets\icon_split.png;assets" ^
+    --add-data "assets\templates;assets\templates" ^
     --exclude-module matplotlib ^
     --exclude-module scipy ^
     --exclude-module pandas ^

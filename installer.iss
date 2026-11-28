@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8F9A2C41-5E3B-4A91-9D12-C78123456789}
 AppName=App quét CCCD cho Nger ❤️
-AppVersion=2.3.0
+AppVersion=2.4.0
 AppPublisher=Internal HR Tool
 DefaultDirName={code:GetDefaultTargetDir|{autopf}\CCCDScanner}
 UsePreviousAppDir=yes

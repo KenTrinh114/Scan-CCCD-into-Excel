@@ -26,7 +26,6 @@ def _get_styling_objects() -> dict[str, Any]:
         "error_font": Font(name="Arial", size=10, color="B71C1C"),
         "error_bold_font": Font(name="Arial", size=10, bold=True, color="B71C1C"),
         "regular_font": Font(name="Arial", size=10, color="212121"),
-        "align_left": Alignment(horizontal="left", vertical="center"),
         "align_center": Alignment(horizontal="center", vertical="center"),
     }
 

@@ -22,7 +22,6 @@ def stamp_version(new_version: str | None = None) -> str:
     version_content = f'''"""Application version metadata."""
 
 __version__ = "{version_str}"
-BUILD_TIME = ""
 APP_VERSION = __version__
 '''
     version_file.write_text(version_content, encoding="utf-8")

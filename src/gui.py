@@ -5,7 +5,6 @@ import gc
 import os
 from pathlib import Path
 import queue
-import shutil
 import threading
 import time
 import tkinter as tk
@@ -22,18 +21,17 @@ from src.config import (
     save_column_config,
     save_theme_config,
 )
+from src.docx_export_dialog import open_docx_export_dialog
 from src.excel_exporter import append_records_to_excel, export_records_to_excel
 from src.parser import build_record
 from src.qr_engine import CCCDQRScanner, get_asset_path
 from src.version import APP_VERSION
 from src.failed_handler import (
-    HoverPreview,
     make_preview,
     move_failed,
     open_path,
     replace_or_move,
     restore_moved,
-    safe_name,
 )
 
 # Extended supported image extensions including Apple iPhone/iPad HEIC/HEIF
@@ -61,11 +59,8 @@ THEMES: dict[str, dict[str, Any]] = {
         "tree_select_bg": "#BFDBFE",
         "tree_select_fg": "#1E3A8A",
         # Status recognition colors (Light theme)
-        "success_bg": "#ECFDF5",       # Soft emerald tint
         "success_fg": "#16A34A",       # Vibrant emerald green text
-        "err_bg": "#FEF2F2",           # Soft rose tint
         "err_fg": "#DC2626",           # Vibrant deep crimson text
-        "pending_bg": "#EFF6FF",       # Soft sky tint
         "pending_fg": "#1D4ED8",       # Vibrant blue text
         "border_rail": "#CBD5E1",      # Crisp divider rail between functional clusters
         # Functional button colors
@@ -78,6 +73,9 @@ THEMES: dict[str, dict[str, Any]] = {
         "append_btn_bg": "#0D9488",    # Teal for Append Excel
         "append_btn_fg": "#FFFFFF",
         "append_btn_active": "#0F766E",
+        "word_btn_bg": "#4F46E5",      # Indigo for Word (.docx) Export
+        "word_btn_fg": "#FFFFFF",
+        "word_btn_active": "#4338CA",
         "danger_btn_bg": "#FEE2E2",    # Rose tint for Clear List
         "danger_btn_fg": "#991B1B",
         "danger_btn_active": "#FECACA",
@@ -89,8 +87,6 @@ THEMES: dict[str, dict[str, Any]] = {
         "btn_fg": "#0F172A",
         "btn_active": "#CBD5E1",
         "accent_bg": "#059669",
-        "accent_fg": "#FFFFFF",
-        "accent_active": "#047857",
         "text_main": "#0F172A",
         "text_muted": "#475569",
         "badge_bg": "#E2E8F0",
@@ -123,11 +119,8 @@ THEMES: dict[str, dict[str, Any]] = {
         "tree_select_bg": "#1D4ED8",   # Vibrant royal blue selection
         "tree_select_fg": "#FFFFFF",   # High-contrast white text on selection
         # Status recognition colors (High contrast, vibrant, non-muddy)
-        "success_bg": "#063D27",       # Luminous dark emerald tint
         "success_fg": "#34D399",       # Vibrant mint emerald text
-        "err_bg": "#3B1317",           # Deep dark crimson velvet
         "err_fg": "#F87171",           # Vibrant warm coral red text
-        "pending_bg": "#0F2744",       # Deep midnight sapphire
         "pending_fg": "#60A5FA",       # Vivid electric sky blue (7.1:1 contrast ratio)
         # Functional button colors (Crisp contrast and modern saturation)
         "primary_btn_bg": "#2563EB",   # Vibrant Blue for Add Files/Folder
@@ -139,6 +132,9 @@ THEMES: dict[str, dict[str, Any]] = {
         "append_btn_bg": "#0284C7",    # Azure Blue for Append Excel
         "append_btn_fg": "#FFFFFF",
         "append_btn_active": "#0369A1",
+        "word_btn_bg": "#4F46E5",      # Indigo for Word (.docx) Export
+        "word_btn_fg": "#FFFFFF",
+        "word_btn_active": "#4338CA",
         "danger_btn_bg": "#7F1D1D",    # Deep crimson red, clearly red and not muddy black
         "danger_btn_fg": "#FFFFFF",    # High contrast crisp white
         "danger_btn_active": "#991B1B",
@@ -150,8 +146,6 @@ THEMES: dict[str, dict[str, Any]] = {
         "btn_fg": "#F1F5F9",           # Crisp slate-100 text
         "btn_active": "#334155",
         "accent_bg": "#10B981",
-        "accent_fg": "#FFFFFF",
-        "accent_active": "#059669",
         "text_main": "#F8FAFC",        # High readability white-slate
         "text_muted": "#94A3B8",       # Slate-400 secondary text
         "badge_bg": "#1C2436",
@@ -225,7 +219,6 @@ class CCCDScannerApp:
         self.has_moved_failed_images: bool = False
         self.last_failed_move_dest: Path | None = None
         self.last_failed_move_items: dict[str, str] = {}
-        self.last_failed_move_names: dict[str, str] = {}
         self.passed_item_to_rec_idx: dict[str, int] = {}
         self.failed_item_to_rec_idx: dict[str, int] = {}
         self.last_input_dir: str | None = None
@@ -289,7 +282,7 @@ class CCCDScannerApp:
 
         if self._icon_split_img is None:
             try:
-                from PIL import ImageDraw
+
                 s = 72
                 img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
                 d = ImageDraw.Draw(img)
@@ -403,6 +396,7 @@ class CCCDScannerApp:
             ("Primary.TButton", t["primary_btn_bg"], t["primary_btn_active"], t["primary_btn_fg"]),
             ("Excel.TButton", t["excel_btn_bg"], t["excel_btn_active"], t["excel_btn_fg"]),
             ("Append.TButton", t["append_btn_bg"], t["append_btn_active"], t["append_btn_fg"]),
+            ("Word.TButton", t["word_btn_bg"], t["word_btn_active"], t["word_btn_fg"]),
             (
                 "Split.TButton",
                 t.get("split_btn_bg", "#991B1B"),
@@ -520,19 +514,6 @@ class CCCDScannerApp:
             bordercolor=[("active", t["text_muted"])],
         )
 
-        # Checkbutton
-        self.style.configure(
-            "TCheckbutton",
-            background=t["frame_bg"],
-            foreground=t["text_main"],
-            font=("Segoe UI", 9),
-        )
-        self.style.map(
-            "TCheckbutton",
-            background=[("active", t["frame_bg"])],
-            foreground=[("active", t["text_main"])],
-        )
-
         # Combobox - styled for both normal and readonly state to eliminate greyed-out appearance
         self.style.configure(
             "TCombobox",
@@ -626,14 +607,6 @@ class CCCDScannerApp:
             "Treeview",
             background=[("selected", t["tree_select_bg"])],
             foreground=[("selected", t["tree_select_fg"])],
-        )
-
-        # Progressbar
-        self.style.configure(
-            "TProgressbar",
-            troughcolor=t["frame_bg"],
-            background=t["accent_bg"],
-            thickness=14,
         )
 
     def _apply_theme(self, theme_key: str) -> None:
@@ -799,7 +772,15 @@ class CCCDScannerApp:
             style="Append.TButton",
             command=self._on_append_excel,
         )
-        btn_append.pack(side=tk.LEFT, padx=(0, 8))
+        btn_append.pack(side=tk.LEFT, padx=(0, 4))
+
+        self.btn_export_docx = ttk.Button(
+            self.top_toolbar,
+            text="📄 Xuất Word (.docx)",
+            style="Word.TButton",
+            command=self._on_export_docx,
+        )
+        self.btn_export_docx.pack(side=tk.LEFT, padx=(0, 8))
 
         # Divider Rail 2: Between Export and List Maintenance
         self.div_toolbar_2 = tk.Frame(self.top_toolbar, width=2, bg=t["border_rail"])
@@ -829,15 +810,6 @@ class CCCDScannerApp:
         )
         btn_clear.pack(side=tk.LEFT, padx=(0, 8))
         self.btn_clear = btn_clear
-
-        # Retained for internal backwards-compatibility with existing tests, but omitted from UI
-        self.filter_error_var = tk.BooleanVar(value=False)
-        self.chk_filter = ttk.Checkbutton(
-            self.top_toolbar,
-            text="Chỉ xem ảnh cần chụp lại (0)",
-            variable=self.filter_error_var,
-            command=self._refresh_preview_table_data,
-        )
 
         # Cluster 4 (Far Right): Theme Selection
         self.theme_container = tk.Frame(self.top_toolbar)
@@ -1022,9 +994,6 @@ class CCCDScannerApp:
         )
         self.lbl_right_hint.pack(side=tk.LEFT)
 
-        # Single prominent button at top toolbar is used; alias retained for test compatibility
-        self.btn_split_sub = self.btn_split_toggle
-
         # Main Table Container
         self.table_container = ttk.Frame(self.right_frame)
         self.table_container.pack(fill=tk.BOTH, expand=True)
@@ -1162,7 +1131,6 @@ class CCCDScannerApp:
         )
 
         # Embedded preview card in left sidebar is used in Split Mode (single click to view)
-        self.failed_hover_preview = None
         self.tree_failed.bind("<<TreeviewSelect>>", lambda e: self._on_split_tree_select(self.tree_failed, self.failed_item_to_rec_idx), add="+")
         self.tree_failed.bind("<Button-1>", lambda e: self._on_tree_click_select(self.tree_failed, self.failed_item_to_rec_idx, e), add="+")
 
@@ -1183,19 +1151,12 @@ class CCCDScannerApp:
         )
         self.btn_move_toggle.pack(side=tk.LEFT, padx=(0, 8))
 
-        # Aliases for backwards compatibility with test suites
-        self.btn_move_failed = self.btn_move_toggle
-        self.btn_restore_failed = self.btn_move_toggle
-
         self.lbl_move_status = tk.Label(
             self.failed_toolbar,
             text="",
             font=("Segoe UI", 8),
         )
         self.lbl_move_status.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # Single prominent button at top toolbar is used; alias retained for test compatibility
-        self.btn_merge_back = self.btn_split_toggle
 
         # Friendly Empty State Overlay
         self._build_empty_state_overlay()
@@ -1299,10 +1260,6 @@ class CCCDScannerApp:
             command=self._on_delete_selected_rows,
         )
         self.btn_delete_selected.pack(side=tk.RIGHT, padx=(6, 0))
-        # Backwards-compatible aliases for test suites and scripts
-        self.btn_delete_single = self.btn_delete_selected
-        self.btn_delete_multi = self.btn_delete_selected
-
         # Instruction hint on the same line explaining Ctrl / Shift multi-select
         self.lbl_select_hint = tk.Label(
             self.status_frame,
@@ -1570,10 +1527,6 @@ class CCCDScannerApp:
                     except Exception:
                         pass
 
-    def _adjust_status_column_width(self) -> None:
-        """Backward-compatible helper that delegates to full-table dynamic column auto-fitting."""
-        self._adjust_all_column_widths()
-
     # =========================================================================
     # Preview Table Operations
     # =========================================================================
@@ -1644,7 +1597,6 @@ class CCCDScannerApp:
         self.task_id_to_rec.clear()
 
         active = self._get_active_columns()
-        filter_error_only = self.filter_error_var.get()
 
         displayed_count = 0
         frame = self.SPINNER_FRAMES[self.spinner_frame_idx]
@@ -1652,8 +1604,6 @@ class CCCDScannerApp:
             rec["_rec_idx"] = rec_idx
             is_err = rec.get("_is_error", False)
             is_pending = rec.get("_is_pending", False)
-            if filter_error_only and not is_err:
-                continue
 
             num_str = f"{displayed_count + 1:03d}"
             values = [num_str] + [self._get_display_value(rec, c["key"], active, spinner_frame=frame) for c in active]
@@ -1913,7 +1863,6 @@ class CCCDScannerApp:
         self.has_moved_failed_images = False
         self.last_failed_move_dest = None
         self.last_failed_move_items.clear()
-        self.last_failed_move_names.clear()
         if hasattr(self, "lbl_failed_empty"):
             self.lbl_failed_empty.place_forget()
         if hasattr(self, "btn_move_toggle"):
@@ -2027,7 +1976,6 @@ class CCCDScannerApp:
             qsize = self.result_queue.qsize()
             batch_limit = min(100, max(25, qsize))
             active = self._get_active_columns()
-            filter_error_only = self.filter_error_var.get()
             inserted = 0
             batch_records: list[dict[str, Any]] = []
 
@@ -2076,31 +2024,22 @@ class CCCDScannerApp:
                     self.success_count += 1
 
                 if item_id is not None and self.table.exists(item_id):
-                    if filter_error_only and not is_err:
-                        try:
-                            self.table.delete(item_id)
-                            if item_id in self.item_to_rec_idx:
-                                del self.item_to_rec_idx[item_id]
-                        except Exception:
-                            pass
-                    else:
-                        rec_idx = current_record.get("_rec_idx", 0)
-                        num_str = f"{rec_idx + 1:03d}"
-                        values = [num_str] + [self._get_display_value(current_record, c["key"], active) for c in active]
-                        parity_tag = "even_row" if rec_idx % 2 == 0 else "odd_row"
-                        self.table.item(item_id, values=values, tags=(row_tag, parity_tag))
-                        # Only auto-scroll for single/tiny imports. During bulk imports, keep table
-                        # viewport stable so the user can freely scroll and inspect rows without jitter.
-                        if self.total_queued <= 5:
-                            self.table.see(item_id)
+                    rec_idx = current_record.get("_rec_idx", 0)
+                    num_str = f"{rec_idx + 1:03d}"
+                    values = [num_str] + [self._get_display_value(current_record, c["key"], active) for c in active]
+                    parity_tag = "even_row" if rec_idx % 2 == 0 else "odd_row"
+                    self.table.item(item_id, values=values, tags=(row_tag, parity_tag))
+                    # Only auto-scroll for single/tiny imports. During bulk imports, keep table
+                    # viewport stable so the user can freely scroll and inspect rows without jitter.
+                    if self.total_queued <= 5:
+                        self.table.see(item_id)
                 else:
-                    if not (filter_error_only and not is_err):
-                        rec_idx = current_record.get("_rec_idx", len(self.records) - 1)
-                        num_str = f"{rec_idx + 1:03d}"
-                        values = [num_str] + [self._get_display_value(current_record, c["key"], active) for c in active]
-                        parity_tag = "even_row" if rec_idx % 2 == 0 else "odd_row"
-                        new_item_id = self.table.insert("", tk.END, values=values, tags=(row_tag, parity_tag))
-                        self.item_to_rec_idx[new_item_id] = rec_idx
+                    rec_idx = current_record.get("_rec_idx", len(self.records) - 1)
+                    num_str = f"{rec_idx + 1:03d}"
+                    values = [num_str] + [self._get_display_value(current_record, c["key"], active) for c in active]
+                    parity_tag = "even_row" if rec_idx % 2 == 0 else "odd_row"
+                    new_item_id = self.table.insert("", tk.END, values=values, tags=(row_tag, parity_tag))
+                    self.item_to_rec_idx[new_item_id] = rec_idx
 
                 batch_records.append(current_record)
                 inserted += 1
@@ -2210,14 +2149,6 @@ class CCCDScannerApp:
         }
         self._delete_records_by_indices(indices)
 
-    def _on_delete_single_row(self) -> None:
-        """Alias for backwards compatibility."""
-        self._on_delete_selected_rows()
-
-    def _on_delete_multiple_rows(self) -> None:
-        """Alias for backwards compatibility."""
-        self._on_delete_selected_rows()
-
     def _on_delete_all_failed_rows(self) -> None:
         """Quickly remove all failed upload rows (status is error or needs retake)."""
         if self.is_scanning:
@@ -2309,7 +2240,6 @@ class CCCDScannerApp:
         if sel and sel[0] in self.item_to_rec_idx:
             idx = self.item_to_rec_idx[sel[0]]
             if 0 <= idx < len(self.records):
-                self._last_hovered_rec_idx = idx
                 self._update_preview_card(self.records[idx])
 
     def _on_tree_click_select(self, tree: ttk.Treeview, idx_map: dict[str, int], event: tk.Event) -> None:
@@ -2318,11 +2248,7 @@ class CCCDScannerApp:
         if row and row in idx_map:
             idx = idx_map[row]
             if 0 <= idx < len(self.records):
-                self._last_hovered_rec_idx = idx
                 self._update_preview_card(self.records[idx])
-
-    def _on_main_table_motion(self, event: tk.Event) -> None:
-        pass
 
     def _update_action_button_states(self) -> None:
         """Dynamically enable or disable contextual action and deletion buttons based on current state."""
@@ -2339,6 +2265,13 @@ class CCCDScannerApp:
             else:
                 self.btn_delete_selected.config(text=f"🗑 Xóa {sel_count} dòng")
                 self.btn_delete_selected.state(["!disabled"])
+
+        if hasattr(self, "btn_export_docx"):
+            word_sel_count = len(self._get_selected_row_records())
+            if word_sel_count > 0:
+                self.btn_export_docx.config(text=f"📄 Xuất Word ({word_sel_count})")
+            else:
+                self.btn_export_docx.config(text="📄 Xuất Word (.docx)")
 
         fn_count = sum(
             1
@@ -2373,18 +2306,8 @@ class CCCDScannerApp:
                 else:
                     self.btn_move_toggle.state(["disabled"])
 
-    def _update_action_buttons_state(self) -> None:
-        """Alias for _update_action_button_states."""
-        self._update_action_button_states()
-
     def _update_status_bar(self) -> None:
         t = THEMES[self.current_theme]
-        # Update filter checkbox label with current error count
-        if self.error_count > 0:
-            self.chk_filter.config(text=f"✖ Chỉ xem ảnh cần chụp lại ({self.error_count})")
-        else:
-            self.chk_filter.config(text="Chỉ xem ảnh cần chụp lại (0)")
-
         # Update delete-failed-rows button label with current error count
         if hasattr(self, "btn_delete_failed"):
             if self.error_count > 0:
@@ -2399,8 +2322,6 @@ class CCCDScannerApp:
                 text="Sẵn sàng. Hãy chọn ảnh hoặc thư mục để bắt đầu quét.",
                 fg=t["text_main"],
             )
-            if hasattr(self, "lbl_processing_badge"):
-                self.lbl_processing_badge.config(text="")
         elif pending_count > 0 or self.processed_count < self.total_queued:
             pct = int((self.processed_count / max(1, self.total_queued)) * 100)
             self.lbl_status.config(
@@ -2408,10 +2329,6 @@ class CCCDScannerApp:
                 f"✔ Thành công: {self.success_count} • ✖ Cần chụp lại: {self.error_count}",
                 fg=t["primary_btn_bg"],
             )
-            if hasattr(self, "lbl_processing_badge"):
-                self.lbl_processing_badge.config(
-                    text=f"🔄 Đang xử lý {pending_count} file ảnh...",
-                )
         else:
             status_text = (
                 f"Hoàn tất {self.total_queued} ảnh • "
@@ -2419,8 +2336,6 @@ class CCCDScannerApp:
             )
             status_color = t["success_fg"] if self.error_count == 0 else t["err_fg"]
             self.lbl_status.config(text=status_text, fg=status_color)
-            if hasattr(self, "lbl_processing_badge"):
-                self.lbl_processing_badge.config(text="")
 
         self._update_action_button_states()
 
@@ -2455,7 +2370,6 @@ class CCCDScannerApp:
         self.has_moved_failed_images = False
         self.last_failed_move_dest = None
         self.last_failed_move_items.clear()
-        self.last_failed_move_names.clear()
         if hasattr(self, "lbl_failed_empty"):
             self.lbl_failed_empty.place_forget()
         if hasattr(self, "btn_move_toggle"):
@@ -2488,7 +2402,6 @@ class CCCDScannerApp:
         gc.collect()
 
         self._update_preview_card(None)
-        self._last_hovered_rec_idx = None
 
         if self.is_split_mode:
             self._refresh_split_views()
@@ -2632,6 +2545,94 @@ class CCCDScannerApp:
             )
 
     # =========================================================================
+    # Word (.docx) Export: Lệnh Điều Động & Lý Lịch Trích Ngang
+    # =========================================================================
+    def _get_selected_row_records(self) -> list[dict[str, Any]]:
+        """Return currently selected records from the active table (main or split passed view)."""
+        if self.is_split_mode and hasattr(self, "tree_passed"):
+            tree = self.tree_passed
+            idx_map = self.passed_item_to_rec_idx
+        elif hasattr(self, "table"):
+            tree = self.table
+            idx_map = self.item_to_rec_idx
+        else:
+            return []
+
+        selected: list[dict[str, Any]] = []
+        seen_indices: set[int] = set()
+        for item_id in tree.selection():
+            idx = idx_map.get(item_id)
+            if idx is not None and 0 <= idx < len(self.records) and idx not in seen_indices:
+                seen_indices.add(idx)
+                selected.append(self.records[idx])
+        return selected
+
+    def _on_export_docx(self) -> None:
+        """Open the Word (.docx) export dialog for selected (or all valid) scanned CCCD records."""
+        if self.is_scanning:
+            messagebox.showwarning(
+                "Đang quét ảnh",
+                "Phần mềm đang xử lý danh sách ảnh. Vui lòng chờ quá trình quét hoàn tất trước khi xuất file Word.",
+            )
+            return
+
+        finished_records = [r for r in self.records if not r.get("_is_pending", False)]
+        if not finished_records:
+            messagebox.showwarning(
+                "Chưa có dữ liệu",
+                "Danh sách đang trống hoặc các ảnh chưa xử lý xong. Vui lòng quét ảnh CCCD trước khi xuất Word.",
+            )
+            return
+
+        selected_records = self._get_selected_row_records()
+        if selected_records:
+            valid_records = [
+                r for r in selected_records
+                if not r.get("_is_pending", False) and not r.get("_is_error", False)
+            ]
+            skipped = len(selected_records) - len(valid_records)
+            if not valid_records:
+                messagebox.showwarning(
+                    "Không có dòng hợp lệ được chọn",
+                    "Các dòng bạn đang chọn đều bị lỗi hoặc chưa quét xong.\n\n"
+                    "Vui lòng chọn ít nhất 1 dòng CCCD đã quét thành công để xuất file Word.",
+                )
+                return
+            if skipped > 0:
+                messagebox.showinfo(
+                    "Lưu ý: Bỏ qua dòng lỗi",
+                    f"Có {skipped} dòng lỗi trong vùng chọn sẽ được bỏ qua.\n"
+                    f"Tiếp tục xuất Word cho {len(valid_records)} CCCD hợp lệ.",
+                )
+        else:
+            valid_records = [r for r in finished_records if not r.get("_is_error", False)]
+            if not valid_records:
+                messagebox.showwarning(
+                    "Không có dữ liệu hợp lệ",
+                    "Không có dòng CCCD hợp lệ nào để xuất file Word.",
+                )
+                return
+            use_all = messagebox.askyesno(
+                "Chưa chọn dòng CCCD",
+                f"Bạn chưa chọn dòng cụ thể nào trong bảng.\n\n"
+                f"Bạn có muốn xuất Word cho TẤT CẢ {len(valid_records)} CCCD hợp lệ hiện có không?\n"
+                f"(Mẹo: giữ Ctrl hoặc Shift để chọn 1 hoặc nhiều dòng trước khi bấm Xuất Word)",
+            )
+            if not use_all:
+                return
+
+        def _update_status(msg: str) -> None:
+            if hasattr(self, "lbl_status"):
+                self.lbl_status.config(text=f"✅ {msg}")
+
+        open_docx_export_dialog(
+            self.root,
+            valid_records,
+            THEMES[self.current_theme],
+            on_status=_update_status,
+        )
+
+    # =========================================================================
     # Split View (Passed / Failed) & Failed Image Handling
     # =========================================================================
     def _on_toggle_split_view(self) -> None:
@@ -2647,8 +2648,6 @@ class CCCDScannerApp:
                 "compound": "none",
             }
             self.btn_split_toggle.config(**cfg)
-            if hasattr(self, "btn_split_sub") and self.btn_split_sub is not self.btn_split_toggle:
-                self.btn_split_sub.config(**cfg)
             self._refresh_split_views()
         else:
             self.split_container.pack_forget()
@@ -2663,8 +2662,6 @@ class CCCDScannerApp:
                 cfg["image"] = ""
                 cfg["compound"] = "none"
             self.btn_split_toggle.config(**cfg)
-            if hasattr(self, "btn_split_sub") and self.btn_split_sub is not self.btn_split_toggle:
-                self.btn_split_sub.config(**cfg)
             self._refresh_preview_table_data()
         self._check_empty_state()
 
@@ -2750,20 +2747,14 @@ class CCCDScannerApp:
     # =========================================================================
     # Embedded Image Preview Card (Split Mode)
     # =========================================================================
-    def _on_passed_tree_motion(self, event: tk.Event) -> None:
-        pass
-
-    def _on_failed_tree_motion(self, event: tk.Event) -> None:
-        pass
-
     def _on_split_tree_select(self, tree: ttk.Treeview, idx_map: dict[str, int]) -> None:
         if not self.is_split_mode:
             return
+        self._update_action_button_states()
         sel = tree.selection()
         if sel and sel[0] in idx_map:
             idx = idx_map[sel[0]]
             if 0 <= idx < len(self.records):
-                self._last_hovered_rec_idx = idx
                 self._update_preview_card(self.records[idx])
 
     def _on_preview_card_resize(self, event: tk.Event) -> None:
@@ -2812,7 +2803,7 @@ class CCCDScannerApp:
             if hasattr(self, "lbl_card_img"):
                 self.lbl_card_img.config(
                     image="",
-                    text="Rê chuột hoặc chọn dòng ảnh\ntrong danh sách kết quả\nđể xem lại ảnh thẻ tại đây",
+                    text="Nhấp vào dòng ảnh trong\ndanh sách kết quả để xem lại ảnh thẻ tại đây",
                     fg=t["text_muted"],
                 )
             self._current_card_photo = None
@@ -3085,7 +3076,6 @@ class CCCDScannerApp:
 
         self.last_failed_move_dest = dest
         self.last_failed_move_items = {new_p: old_p for old_p, new_p in moved.items()}
-        self.last_failed_move_names = {}
 
         for rec in failed_recs:
             old_p = rec.get("_full_path", "")
@@ -3094,7 +3084,6 @@ class CCCDScannerApp:
                 rec["_orig_path_before_move"] = old_p
                 orig_name = rec.get("source_file", Path(old_p).name)
                 rec["_orig_name_before_move"] = orig_name
-                self.last_failed_move_names[old_p] = orig_name
                 rec["_full_path"] = new_p
                 rec["source_file"] = Path(new_p).name
                 rec["_is_moved_to_error_folder"] = True
@@ -3187,7 +3176,6 @@ class CCCDScannerApp:
         self.has_moved_failed_images = False
         self.last_failed_move_dest = None
         self.last_failed_move_items = {}
-        self.last_failed_move_names = {}
 
         # 4. Refresh views
         self._refresh_preview_table_data()
@@ -3213,10 +3201,6 @@ class CCCDScannerApp:
             )
 
         make_preview.cache_clear()
-
-    def _on_restore_failed_images(self) -> None:
-        """Alias for _on_undo_move_failed_images for compatibility with test suites."""
-        self._on_undo_move_failed_images()
 
     def _cancel_after_job(self, attr_name: str) -> None:
         """Cancel a scheduled Tk .after() timer stored on self if still pending."""

@@ -1,7 +1,6 @@
 """Failed image handling, preview generation, moving, and restore logic."""
 
 from dataclasses import dataclass, field
-from datetime import datetime
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -9,14 +8,10 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Callable
+from typing import Callable
 import csv
 
-import cv2
-import numpy as np
-from PIL import Image, ImageOps, ImageTk
-import tkinter as tk
-from tkinter import ttk
+from PIL import Image, ImageOps
 
 
 @dataclass
@@ -44,21 +39,6 @@ def to_long_path(p: str | Path) -> str:
     if os.name == "nt" and len(path_str) >= 248 and not path_str.startswith("\\\\?\\"):
         return "\\\\?\\" + path_str
     return path_str
-
-
-def read_image_unicode(path: str | Path) -> np.ndarray | None:
-    """
-    Safely load an image array on Windows with Unicode path support and zero persistent file locks.
-    Uses numpy fromfile to read bytes directly into memory.
-    """
-    try:
-        p_str = to_long_path(path)
-        data = np.fromfile(p_str, dtype=np.uint8)
-        if data.size == 0:
-            return None
-        return cv2.imdecode(data, cv2.IMREAD_COLOR)
-    except Exception:
-        return None
 
 
 def open_path(path: str | Path) -> None:
@@ -304,129 +284,3 @@ def restore_moved(
 
     make_preview.cache_clear()
     return restored, errors
-
-
-class HoverPreview:
-    """Fast, lightweight hover preview tooltip for treeview rows."""
-
-    DELAY_MS = 150
-
-    def __init__(self, tree: ttk.Treeview, get_path_func: Callable[[str], str | None]) -> None:
-        self.tree = tree
-        self.get_path_func = get_path_func
-        self.tip: tk.Toplevel | None = None
-        self.container: tk.Frame | None = None
-        self.lbl_title: tk.Label | None = None
-        self.lbl_img: tk.Label | None = None
-        self.photo: ImageTk.PhotoImage | None = None
-        self._job: str | None = None
-        self._row: str | None = None
-
-        tree.bind("<Motion>", self._on_motion, add="+")
-        tree.bind("<Leave>", self._hide, add="+")
-        tree.bind("<ButtonPress>", self._hide, add="+")
-        tree.bind("<MouseWheel>", self._hide, add="+")
-
-    def _on_motion(self, e: tk.Event) -> None:
-        row = self.tree.identify_row(e.y)
-        if row == self._row:
-            return
-        if self._job:
-            try:
-                self.tree.after_cancel(self._job)
-            except Exception:
-                pass
-            self._job = None
-        self._row = row
-        if row:
-            self._job = self.tree.after(self.DELAY_MS, self._show, row)
-        else:
-            self._hide()
-
-    def _show(self, row_id: str, *args: Any) -> None:
-        path = self.get_path_func(row_id)
-        if not path or not os.path.isfile(path):
-            self._hide()
-            return
-
-        try:
-            preview_img = make_preview(path)
-            self.photo = ImageTk.PhotoImage(preview_img)
-        except Exception:
-            self._hide()
-            return
-
-        try:
-            filename = Path(path).name
-            if self.tip and self.tip.winfo_exists() and self.lbl_title and self.lbl_img:
-                self.lbl_title.config(text=f"📷 {filename} (Nhấp đúp dòng để mở ảnh)")
-                self.lbl_img.config(image=self.photo)
-            else:
-                if self.tip:
-                    try:
-                        self.tip.destroy()
-                    except Exception:
-                        pass
-                self.tip = tk.Toplevel(self.tree)
-                self.tip.wm_overrideredirect(True)
-                self.tip.attributes("-topmost", True)
-
-                self.container = tk.Frame(self.tip, bd=1, relief="solid", bg="#0F172A")
-                self.container.pack()
-
-                self.lbl_title = tk.Label(
-                    self.container,
-                    text=f"📷 {filename} (Nhấp đúp dòng để mở ảnh)",
-                    font=("Segoe UI", 8),
-                    bg="#1E293B",
-                    fg="#F8FAFC",
-                    padx=6,
-                    pady=2,
-                )
-                self.lbl_title.pack(fill=tk.X)
-
-                self.lbl_img = tk.Label(self.container, image=self.photo, bd=0, bg="#000000")
-                self.lbl_img.pack()
-
-            self.tip.update_idletasks()
-            w, h = self.tip.winfo_width(), self.tip.winfo_height()
-
-            # Fixed center position: center relative to the main window or screen,
-            # completely independent of the mouse cursor position.
-            top = self.tree.winfo_toplevel()
-            top.update_idletasks()
-            top_x = top.winfo_rootx()
-            top_y = top.winfo_rooty()
-            top_w = top.winfo_width()
-            top_h = top.winfo_height()
-
-            if top_w > 100 and top_h > 100:
-                px = max(10, top_x + (top_w - w) // 2)
-                py = max(10, top_y + (top_h - h) // 2)
-            else:
-                sw, sh = self.tip.winfo_screenwidth(), self.tip.winfo_screenheight()
-                px = max(10, (sw - w) // 2)
-                py = max(10, (sh - h) // 2)
-
-            self.tip.geometry(f"+{px}+{py}")
-        except Exception:
-            self._hide()
-
-    def _hide(self, _e: Any = None) -> None:
-        if self._job:
-            try:
-                self.tree.after_cancel(self._job)
-            except Exception:
-                pass
-            self._job = None
-        if self.tip:
-            try:
-                self.tip.destroy()
-            except Exception:
-                pass
-            self.tip = None
-        self.container = None
-        self.lbl_title = None
-        self.lbl_img = None
-        self.photo = None
-        self._row = None

@@ -61,7 +61,7 @@ def test_error_display_value_and_resizing(shared_root: tk.Tk):
     # 3. Status column width expands to fit the error message
     initial_w = int(app.table.column("status", "width"))
     app.records.append(err_rec)
-    app._adjust_status_column_width()
+    app._adjust_all_column_widths()
     expanded_w = int(app.table.column("status", "width"))
     assert expanded_w > initial_w
     assert expanded_w >= 380
@@ -126,8 +126,6 @@ def test_delete_single_and_multiple_rows(shared_root: tk.Tk):
 
     # Check merged delete button and instruction label exist in status bar
     assert hasattr(app, "btn_delete_selected")
-    assert hasattr(app, "btn_delete_single")
-    assert hasattr(app, "btn_delete_multi")
     assert hasattr(app, "lbl_select_hint")
     assert "Ctrl" in app.lbl_select_hint.cget("text")
     assert "Shift" in app.lbl_select_hint.cget("text")
@@ -579,7 +577,6 @@ def test_single_column_divider_and_high_quality_icons(shared_root: tk.Tk):
     status_text = app.lbl_status.cget("text")
     assert "✔ 5 thành công" in status_text
     assert "✖ 2 cần chụp lại" in status_text
-    assert "✖ Chỉ xem ảnh cần chụp lại (2)" in app.chk_filter.cget("text")
 
 
 def test_treeview_selection_latency_and_alignment(shared_root: tk.Tk):

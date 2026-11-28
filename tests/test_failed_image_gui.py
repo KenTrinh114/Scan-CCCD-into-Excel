@@ -1,4 +1,4 @@
-"""GUI feature tests for Split View (Passed / Failed), Hover Preview, and Move/Restore."""
+"""GUI feature tests for Split View (Passed / Failed), Click Preview, and Move/Restore."""
 
 from pathlib import Path
 import tkinter as tk
@@ -14,7 +14,6 @@ def test_split_view_toggle(shared_root: tk.Tk):
     app = CCCDScannerApp(shared_root)
 
     assert hasattr(app, "btn_split_toggle")
-    assert hasattr(app, "btn_split_sub")
     assert hasattr(app, "split_container")
     assert hasattr(app, "tree_passed")
     assert hasattr(app, "tree_failed")
@@ -24,13 +23,11 @@ def test_split_view_toggle(shared_root: tk.Tk):
     app._on_toggle_split_view()
     assert app.is_split_mode
     assert "Gộp lại danh sách chính" in app.btn_split_toggle.cget("text")
-    assert "Gộp lại danh sách chính" in app.btn_split_sub.cget("text")
 
     # Toggle back to single view
     app._on_toggle_split_view()
     assert not app.is_split_mode
     assert "Tách danh sách lỗi" in app.btn_split_toggle.cget("text")
-    assert "Tách danh sách lỗi" in app.btn_split_sub.cget("text")
 
 
 def test_split_view_population_and_data_sync(shared_root: tk.Tk):
@@ -195,27 +192,6 @@ def test_move_failed_auto_folder_and_instant_undo(tmp_path: Path, shared_root: t
     assert app.btn_move_toggle.cget("text") == "📁 Gom ảnh lỗi vào 1 thư mục"
 
 
-def test_hover_preview_interactions(tmp_path: Path, shared_root: tk.Tk):
-    from src.failed_handler import HoverPreview
-
-    app = CCCDScannerApp(shared_root)
-    img_file = tmp_path / "card.jpg"
-    Image.new("RGB", (100, 100), color=(50, 50, 50)).save(img_file, format="JPEG")
-
-    hp = HoverPreview(app.tree_failed, lambda rid: str(img_file))
-    assert hp.tip is None
-    assert hp._job is None
-
-    # Simulate show
-    hp._show("dummy_row", 100, 100)
-    assert hp.tip is not None
-    assert hp.photo is not None
-
-    # Simulate hide
-    hp._hide()
-    assert hp.tip is None
-
-
 def test_failed_double_click_actions(tmp_path: Path, shared_root: tk.Tk, monkeypatch: pytest.MonkeyPatch):
     app = CCCDScannerApp(shared_root)
 
@@ -355,10 +331,6 @@ def test_split_list_wording_and_button_prominence(shared_root: tk.Tk):
     assert app.btn_split_toggle.cget("style") == "Split.TButton"
     assert "Tách danh sách lỗi" in app.btn_split_toggle.cget("text")
 
-    # Only single prominent button on top toolbar (btn_split_sub is alias)
-    assert app.btn_split_sub is app.btn_split_toggle
-    assert app.btn_merge_back is app.btn_split_toggle
-
     # Populate records and verify dynamic titles
     rec1 = build_record(Path("p1.jpg"), "001||A|01012000|Nam|HN|01012022", "OK")
     rec2 = build_record(Path("f1.jpg"), None, "UNREADABLE")
@@ -431,32 +403,6 @@ def test_move_failed_prompts_user_to_view_folder(tmp_path: Path, shared_root: tk
     app._after_move_failed(dest_dir, moved_dict, [])
     assert len(opened_paths) == 1
     assert opened_paths[0] == str(dest_dir), "Folder should be opened when user chooses Yes"
-
-
-def test_hover_preview_fixed_center_independent_of_cursor(tmp_path: Path, shared_root: tk.Tk):
-    from src.failed_handler import HoverPreview
-
-    app = CCCDScannerApp(shared_root)
-    img_file = tmp_path / "test_preview.jpg"
-    Image.new("RGB", (120, 80), color=(30, 40, 50)).save(img_file, format="JPEG")
-
-    hp = HoverPreview(app.tree_failed, lambda rid: str(img_file))
-
-    # Show preview with mouse cursor at (10, 10)
-    hp._show("dummy_row", 10, 10)
-    assert hp.tip is not None
-    geo1 = hp.tip.geometry()
-
-    # Show preview again with mouse cursor far away at (800, 600)
-    hp._show("dummy_row", 800, 600)
-    geo2 = hp.tip.geometry()
-
-    # Geometry MUST NOT follow cursor (x, y) - it must remain centered!
-    assert geo1 == geo2, f"Hover preview should have fixed center position, got {geo1} vs {geo2}"
-
-    hp._hide()
-    assert hp.tip is None
-    assert hp.photo is None
 
 
 def test_integrated_preview_card_in_split_mode(tmp_path: Path, shared_root: tk.Tk, monkeypatch: pytest.MonkeyPatch):
@@ -653,14 +599,16 @@ def test_single_click_preview_trigger_and_no_hover(tmp_path: Path, shared_root: 
     assert "Chưa chọn ảnh" in app.lbl_card_title.cget("text")
     assert app._current_card_photo is None
 
-    # Hover motion event does nothing
-    dummy_event = tk.Event()
-    dummy_event.y = 10
-    app._on_main_table_motion(dummy_event)
+    # Hover motion is not bound on result tables
+    assert not app.table.bind("<Motion>")
+    assert not app.tree_passed.bind("<Motion>")
+    assert not app.tree_failed.bind("<Motion>")
     assert "Chưa chọn ảnh" in app.lbl_card_title.cget("text")
     assert app._current_card_photo is None
 
     # Single click triggers preview directly
+    dummy_event = tk.Event()
+    dummy_event.y = 10
     item_id = app.table.get_children()[0]
     app.table.selection_set(item_id)
     app._on_tree_click_select(app.table, app.item_to_rec_idx, dummy_event)

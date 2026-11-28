@@ -13,7 +13,6 @@ from src.failed_handler import (
     get_unique_dest_path,
     make_preview,
     move_failed,
-    read_image_unicode,
     restore_moved,
     to_long_path,
 )
@@ -113,16 +112,11 @@ def test_to_long_path_extended_prefix():
 
 def test_safe_image_loading_and_zero_file_lock(tmp_path: Path):
     """
-    Verify that reading images via read_image_unicode and make_preview releases
+    Verify that reading images via make_preview releases
     the OS file lock immediately so the file can be moved/deleted right away.
     """
     img_path = tmp_path / "test_lock.png"
     cv2.imwrite(str(img_path), np.full((100, 100, 3), 120, dtype=np.uint8))
-
-    # Read via OpenCV safe unicode helper
-    img_cv = read_image_unicode(img_path)
-    assert img_cv is not None
-    assert img_cv.shape == (100, 100, 3)
 
     # Read preview via Pillow
     prev = make_preview(img_path, max_side=80)
