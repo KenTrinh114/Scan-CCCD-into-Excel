@@ -57,6 +57,7 @@ echo ============================================================
     --add-data "assets\wechat_models;assets\wechat_models" ^
     --add-data "assets\app_icon.ico;assets" ^
     --add-data "assets\app_icon.png;assets" ^
+    --add-data "assets\icon_split.png;assets" ^
     --exclude-module matplotlib ^
     --exclude-module scipy ^
     --exclude-module pandas ^

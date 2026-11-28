@@ -30,9 +30,13 @@ if %errorlevel% neq 0 (
     exit /b %errorlevel%
 )
 
+echo Packaging installer zip...
+"%PYTHON_EXE%" -c "import zipfile; zf = zipfile.ZipFile('installer_output/CCCD_Scanner_Setup.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=6); zf.write('installer_output/CCCD_Scanner_Setup.exe', arcname='CCCD_Scanner_Setup.exe'); zf.close()"
+
 echo.
 echo ============================================================
 echo Installer compiled successfully!
 echo Output located in: installer_output\CCCD_Scanner_Setup.exe
+echo Zip package located in: installer_output\CCCD_Scanner_Setup.zip
 echo ============================================================
 endlocal

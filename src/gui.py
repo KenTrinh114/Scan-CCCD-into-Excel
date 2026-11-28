@@ -202,6 +202,11 @@ class CCCDScannerApp:
         self.is_scanning = False
         self._worker_lock = threading.Lock()
         self._active_workers = 0
+        self._stop_event = threading.Event()
+        self._is_closing = False
+        self._poll_job: str | None = None
+        self._spinner_job: str | None = None
+        self._move_poll_job: str | None = None
         self.total_queued = 0
         self.processed_count = 0
         self.success_count = 0
@@ -240,8 +245,14 @@ class CCCDScannerApp:
         # Update empty state visibility
         self._check_empty_state()
 
+        # Ensure clean thread/timer shutdown when closing window
+        try:
+            self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
+        except Exception:
+            pass
+
         # Start periodic queue polling (every 80ms)
-        self.root.after(80, self._process_queue)
+        self._poll_job = self.root.after(80, self._process_queue)
 
     def _setup_window_icon(self) -> None:
         """Set application window and taskbar icon from bundled assets."""
@@ -1936,19 +1947,25 @@ class CCCDScannerApp:
             # Each worker creates its own scanner (WeChatQRCode C++ state is not thread-safe)
             scanner = CCCDQRScanner()
             counter = 0
-            while True:
+            while not self._stop_event.is_set():
                 try:
-                    priority, task_id, file_path, stage = self.task_queue.get(timeout=2.0)
+                    priority, task_id, file_path, stage = self.task_queue.get(timeout=0.5)
                 except queue.Empty:
                     with self._worker_lock:
                         # Only exit if queue is empty AND no pending records remain in the application
-                        if self.task_queue.empty() and not self._has_pending_records():
+                        if self._stop_event.is_set() or (self.task_queue.empty() and not self._has_pending_records()):
                             break
                     continue
+
+                if self._stop_event.is_set():
+                    self.task_queue.task_done()
+                    break
 
                 try:
                     if stage == "FAST":
                         qr_text, scan_note = scanner.scan_fast(file_path)
+                        if self._stop_event.is_set():
+                            continue
                         if qr_text:
                             # Fast pass succeeded! Immediate success result
                             record = build_record(file_path, qr_text, scan_note or "OK")
@@ -1963,16 +1980,19 @@ class CCCDScannerApp:
                     else:
                         # Stage == "RESCUE": Runs deep rescue passes (WeChat, CLAHE, Compression, Color)
                         qr_text, scan_note = scanner.scan_rescue(file_path)
+                        if self._stop_event.is_set():
+                            continue
                         record = build_record(file_path, qr_text, scan_note)
                         record["_task_id"] = task_id
                         record["_is_pending"] = False
                         self.result_queue.put((task_id, record))
                 except Exception:
-                    record = build_record(file_path, None, "UNREADABLE")
-                    record["_task_id"] = task_id
-                    record["status"] = "Cần kiểm tra: Không thể mở file ảnh (file hỏng hoặc bị khóa)"
-                    record["_is_pending"] = False
-                    self.result_queue.put((task_id, record))
+                    if not self._stop_event.is_set():
+                        record = build_record(file_path, None, "UNREADABLE")
+                        record["_task_id"] = task_id
+                        record["status"] = "Cần kiểm tra: Không thể mở file ảnh (file hỏng hoặc bị khóa)"
+                        record["_is_pending"] = False
+                        self.result_queue.put((task_id, record))
                 finally:
                     self.task_queue.task_done()
                     counter += 1
@@ -1985,10 +2005,11 @@ class CCCDScannerApp:
                 if self._active_workers <= 0:
                     self._active_workers = 0
                     self.is_scanning = False
-                    try:
-                        self.root.after(0, self._on_scan_completed_cleanup)
-                    except Exception:
-                        pass
+                    if not self._is_closing:
+                        try:
+                            self.root.after(0, self._on_scan_completed_cleanup)
+                        except Exception:
+                            pass
 
     def _on_scan_completed_cleanup(self) -> None:
         """Invoked on GUI thread when all background scan workers finish."""
@@ -1999,6 +2020,8 @@ class CCCDScannerApp:
 
     def _process_queue(self) -> None:
         """Scheduled tick running every 80ms to process completed scan items."""
+        if self._is_closing:
+            return
         try:
             # Dynamically scale batch limit: consume faster when worker results are backlogged
             qsize = self.result_queue.qsize()
@@ -2096,8 +2119,12 @@ class CCCDScannerApp:
         except Exception:
             pass
         finally:
-            # Reschedule next polling tick - guaranteed to always run
-            self.root.after(80, self._process_queue)
+            # Reschedule next polling tick only while window remains active
+            if not self._is_closing:
+                try:
+                    self._poll_job = self.root.after(80, self._process_queue)
+                except Exception:
+                    self._poll_job = None
 
     def _on_select_all_rows(self, event: Any = None) -> str:
         """Select all visible rows in the table (triggered by Ctrl+A)."""
@@ -2225,8 +2252,9 @@ class CCCDScannerApp:
 
     def _animate_spinner(self) -> None:
         """Cycle the rotating circle animation on pending items."""
-        if not self.task_id_to_rec and not self.is_scanning:
+        if self._is_closing or (not self.task_id_to_rec and not self.is_scanning):
             self.spinner_running = False
+            self._spinner_job = None
             return
 
         self.spinner_frame_idx = (self.spinner_frame_idx + 1) % len(self.SPINNER_FRAMES)
@@ -2268,7 +2296,11 @@ class CCCDScannerApp:
                 except Exception:
                     pass
 
-        self.root.after(120, self._animate_spinner)
+        if not self._is_closing:
+            try:
+                self._spinner_job = self.root.after(120, self._animate_spinner)
+            except Exception:
+                self._spinner_job = None
 
     def _on_table_select_changed(self, event: Any = None) -> None:
         """Update context-sensitive action button states and preview card when row selection changes."""
@@ -2735,6 +2767,8 @@ class CCCDScannerApp:
                 self._update_preview_card(self.records[idx])
 
     def _on_preview_card_resize(self, event: tk.Event) -> None:
+        if self._is_closing:
+            return
         rec = getattr(self, "_current_preview_rec", None)
         if rec is None:
             return
@@ -2744,7 +2778,10 @@ class CCCDScannerApp:
             except Exception:
                 pass
             self._resize_preview_job = None
-        self._resize_preview_job = self.root.after(50, lambda: self._update_preview_card(rec))
+        try:
+            self._resize_preview_job = self.root.after(50, lambda: self._update_preview_card(rec))
+        except Exception:
+            self._resize_preview_job = None
 
     def _on_preview_card_click(self, event: Any = None) -> None:
         rec = getattr(self, "_current_preview_rec", None)
@@ -2982,6 +3019,9 @@ class CCCDScannerApp:
         move_queue = queue.Queue()
 
         def poll_move_queue():
+            if self._is_closing:
+                self._move_poll_job = None
+                return
             finished = False
             try:
                 while True:
@@ -2997,8 +3037,13 @@ class CCCDScannerApp:
             except queue.Empty:
                 pass
 
-            if not finished:
-                self.root.after(40, poll_move_queue)
+            if not finished and not self._is_closing:
+                try:
+                    self._move_poll_job = self.root.after(40, poll_move_queue)
+                except Exception:
+                    self._move_poll_job = None
+            else:
+                self._move_poll_job = None
 
         def work():
             try:
@@ -3013,7 +3058,11 @@ class CCCDScannerApp:
             except Exception as e:
                 move_queue.put(("done", (dest_dir, {}, [("", str(e))])))
 
-        self.root.after(40, poll_move_queue)
+        if not self._is_closing:
+            try:
+                self._move_poll_job = self.root.after(40, poll_move_queue)
+            except Exception:
+                self._move_poll_job = None
         threading.Thread(target=work, daemon=True).start()
 
     def _update_move_progress(self, current: int, total: int) -> None:
@@ -3168,6 +3217,40 @@ class CCCDScannerApp:
     def _on_restore_failed_images(self) -> None:
         """Alias for _on_undo_move_failed_images for compatibility with test suites."""
         self._on_undo_move_failed_images()
+
+    def _cancel_after_job(self, attr_name: str) -> None:
+        """Cancel a scheduled Tk .after() timer stored on self if still pending."""
+        job_id = getattr(self, attr_name, None)
+        if job_id is not None:
+            try:
+                self.root.after_cancel(job_id)
+            except Exception:
+                pass
+            setattr(self, attr_name, None)
+
+    def _on_closing(self) -> None:
+        """Stop background workers, cancel pending Tk timers, and close the window cleanly."""
+        self._is_closing = True
+        self._stop_event.set()
+
+        for attr_name in ("_poll_job", "_spinner_job", "_move_poll_job", "_resize_preview_job"):
+            self._cancel_after_job(attr_name)
+
+        while not self.task_queue.empty():
+            try:
+                self.task_queue.get_nowait()
+                self.task_queue.task_done()
+            except Exception:
+                break
+
+        try:
+            self.root.quit()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
 
 def launch_gui() -> None:
